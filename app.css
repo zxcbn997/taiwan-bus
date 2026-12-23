@@ -68,6 +68,7 @@ main > section, main > .list, main > .note, main > .hours { max-width: 720px; ma
 .when + .what { padding-left: 4px; }
 .text { flex: 1; min-width: 0; display: grid; gap: 1px; overflow-wrap: anywhere; }
 .text > span { color: var(--soft); font-size: 14px; }
+.text > .late { color: var(--brake); }
 .text strong { font-weight: 600; }
 .far { flex: none; padding-right: 12px; color: var(--soft); font-size: 14px; }
 .act { flex: none; width: 44px; min-height: 44px; display: grid; place-items: center; color: var(--soft); }
@@ -142,3 +143,46 @@ dialog > .textbtn { display: block; width: 100%; }
 #tabs a[aria-current] { color: var(--ink); font-weight: 600; } #tabs a[aria-current] svg { background: var(--paint); color: var(--on-paint); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media (max-width: 430px) { .when { width: 80px; } .what { gap: 9px; } .badge { min-width: 54px; max-width: 108px; padding-inline: 6px; } }
+
+/* YouBike */
+.when.counts { width: 116px; grid-template-columns: 1fr 1fr; }
+.counts .eta { grid-column: 1 / -1; }
+.count { display: grid; font-size: 12px; color: var(--soft); } .count b { font: 700 26px/1.1 var(--sign); color: var(--ink); }
+.count.none b { color: var(--brake); }
+.text > span:empty { display: none; }
+.row.target { background: color-mix(in srgb, var(--paint) 22%, var(--sheet)); }
+.leaflet-marker-icon.pin { display: grid; place-items: center; border-radius: 50%; border: 2px solid #1E2328; background: #FFC60A; color: #1E2328; font: 700 15px/1 var(--sign); }
+.leaflet-marker-icon.pin.empty { background: #fff; color: #C9211A; }
+
+/* trains */
+.badge.plain { background: var(--asphalt); color: #fff; }
+#trains .badge { width: 88px; padding-inline: 4px; font-size: 18px; }
+.trip, #trains, #run { max-width: 720px; margin-inline: auto; }
+.trip { background: var(--sheet); border-bottom: 1px solid var(--line); padding: 12px 16px; }
+.ends { position: relative; display: grid; border: 2px solid var(--line); border-radius: 10px; }
+.end { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 64px 0 14px; text-align: left; }
+.end + .end { border-top: 2px solid var(--line); }
+.end span, .day span { min-width: 2.5em; color: var(--soft); font-size: 14px; } .end strong { font-size: 20px; }
+.swap { position: absolute; right: 10px; top: 50%; width: 44px; height: 44px; margin-top: -22px; display: grid; place-items: center; border-radius: 50%; background: var(--paint); color: var(--on-paint); }
+.swap:disabled { opacity: .35; cursor: default; }
+.day { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.day label { display: flex; align-items: center; gap: 12px; padding-left: 16px; } .day input { min-height: 44px; border: 0; background: none; font-weight: 600; }
+.clock { font: 700 25px/1.1 var(--sign); }
+.when:has(.clock) { align-content: center; gap: 2px; }
+.late, .ontime { font-size: 13px; line-height: 1.2; } .late { color: var(--brake); font-weight: 600; } .ontime { color: var(--soft); }
+.hours .late, .hours .ontime { margin-left: 8px; font-size: 14px; }
+.earlier { display: block; width: 100%; text-align: left; padding-left: 16px; }
+.past .clock, .past strong { color: var(--soft); font-weight: 400; }
+.road.rail { background: linear-gradient(90deg, transparent 7px, var(--asphalt) 7px 10px, transparent 10px 22px, var(--asphalt) 22px 25px, transparent 25px), repeating-linear-gradient(var(--line) 0 5px, transparent 5px 16px); }
+dialog:has(.find) { height: 86dvh; } dialog[open]:has(.find) { display: flex; flex-direction: column; }
+.find { flex: none; height: 48px; margin-top: 12px; padding: 0 12px; border: 2px solid var(--line); border-radius: 8px; background: none; }
+#stationlist { flex: 1; min-height: 0; overflow-y: auto; margin-top: 8px; }
+#stationlist h3 { margin: 14px 0 6px; font-size: 15px; color: var(--soft); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { min-height: 44px; padding: 0 14px; border: 2px solid var(--line); border-radius: 8px; font-weight: 600; }
+#nearhead .textbtn { text-decoration: underline; }
+.badge.hsr { background: #C2410C; color: #fff; }
+.service { padding: 10px 16px; color: var(--soft); font-size: 14px; }
+.service.bad { background: var(--brake); color: #fff; font-weight: 600; }
+.few { margin: 14px 0 6px; }
+@media (prefers-color-scheme: dark) { .service.bad { color: #1E2328; } }
