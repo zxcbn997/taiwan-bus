@@ -142,6 +142,11 @@ export function nearby(idx, lat, lon, radius) {
   return groups;
 }
 
+/** Bike or railway stations within `radius` metres, closest first. */
+export const nearest = (places, lat, lon, radius) => places
+  .map(p => ({ ...p, metres: distance(lat, lon, p.lat, p.lon) }))
+  .filter(p => p.metres <= radius).sort((a, b) => a.metres - b.metres);
+
 // ---------- buses on the road
 
 const HIDDEN_STATUS = new Set(['93', '99']); // out of service, chartered
@@ -155,6 +160,94 @@ export function busesByStop(events, now) {
     (out[e.StopID] ||= []).push({ plate: e.BusID, atStop: e.CarOnStop === '1', lowFloor: e.CarType === '1' });
   }
   return out;
+}
+
+// ---------- YouBike
+
+export const slimBikes = raw => raw.map(s => ({
+  id: `b${s.station_no}`, no: s.station_no, name: s.name_tw, nameEn: s.name_en || s.name_tw,
+  address: s.address_tw || '', addressEn: s.address_en || s.address_tw || '', lat: +s.lat, lon: +s.lng,
+})).filter(s => s.lat && s.lon);
+
+export const bikeCount = s => ({
+  open: s.status === 1, bikes: s.available_spaces, electric: s.available_spaces_detail?.eyb || 0, docks: s.empty_spaces,
+});
+
+// ---------- trains
+// Times are minutes from the start of the railway day. The timetable lists a train under the day it set out,
+// so 00:09 on the 23rd's list is really the early hours of the 24th: minute 1449.
+
+const DAY_STARTS_AT = 180; // no train sets out between midnight and three
+const DAY = 1440;
+
+export function railwayDay(now) {
+  const t = new Date(now + 8 * HOUR - DAY_STARTS_AT * 60e3);
+  return { date: t.toISOString().slice(0, 10), minutes: t.getUTCHours() * 60 + t.getUTCMinutes() + DAY_STARTS_AT };
+}
+
+const railMinutes = clock => {
+  const m = +clock.slice(0, 2) * 60 + +clock.slice(3, 5);
+  return m < DAY_STARTS_AT ? m + DAY : m;
+};
+const notBefore = (minutes, earliest) => (minutes < earliest ? minutes + DAY : minutes);
+
+export const railClock = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+export function slimTrains(raw) {
+  const out = [];
+  for (const { DailyTrainInfo: t, OriginStopTime: from, DestinationStopTime: to } of raw) {
+    if (t.SuspendedFlag || from.SuspendedFlag || to.SuspendedFlag) continue;
+    const depart = railMinutes(from.DepartureTime);
+    out.push({
+      no: t.TrainNo, type: t.TrainTypeCode, depart, arrive: notBefore(railMinutes(to.ArrivalTime), depart),
+      end: t.EndingStationName.Zh_tw, endEn: t.EndingStationName.En,
+    });
+  }
+  return out.sort((a, b) => a.depart - b.depart || a.arrive - b.arrive);
+}
+
+/** delayOf(trainNo) is minutes late, or undefined when the train has not been reported. */
+export const stillToCome = (trains, minutes, delayOf) => trains.filter(t => t.depart + (delayOf(t.no) || 0) >= minutes);
+
+export function slimTrainStops(raw) {
+  let last = 0;
+  return raw.map(s => {
+    const arrive = notBefore(railMinutes(s.ArrivalTime), last), depart = notBefore(railMinutes(s.DepartureTime), arrive);
+    last = depart;
+    return { id: s.StationID, name: s.StationName.Zh_tw, nameEn: s.StationName.En, arrive, depart };
+  });
+}
+
+const TRIP_MARK = { tra: 't', hsr: 'h' }; // both railways call Taipei "1000"
+export const tripId = (line, from, to) => `${TRIP_MARK[line]}${from}-${to}`;
+export function readTrip(id) {
+  const m = /^([th])(\w+)-(\w+)$/.exec(id);
+  return m && { line: m[1] === 'h' ? 'hsr' : 'tra', from: m[2], to: m[3] };
+}
+
+/** High Speed Rail reports on the whole line, not on each train. Empty means normal service. */
+export const hsrNotices = raw => raw.map(a => a.Title).filter(t => t && !t.includes('營運正常'));
+
+/** The time to show at a stop: departure, or arrival where the trip or the train ends. */
+export const stopTime = (stops, i, to) => (i === stops.length - 1 || stops[i].id === to ? stops[i].arrive : stops[i].depart);
+
+/** The last stop a train has reached, or null when it has not set out or has finished. */
+export function trainPlace(stops, minutes, delay) {
+  const t = minutes - delay;
+  if (!stops.length || t < stops[0].arrive || t > stops[stops.length - 1].arrive) return null;
+  let index = 0;
+  while (index + 1 < stops.length && stops[index + 1].arrive <= t) index++;
+  return { index, atStop: t <= stops[index].depart };
+}
+
+export const slimStations = raw => raw.map(s => ({
+  id: s.StationID, name: s.StationName.Zh_tw, nameEn: s.StationName.En, county: s.LocationCity,
+  lat: s.StationPosition.PositionLat, lon: s.StationPosition.PositionLon,
+}));
+
+export function findStations(stations, query) {
+  const q = fold(query);
+  return stations.filter(s => fold(s.name).includes(q) || fold(s.nameEn).includes(q));
 }
 
 // ---------- alerts
@@ -189,9 +282,9 @@ export function deleteGroup(f, id) {
   return { groups, items: f.items.map(i => (i.groupId === id ? { ...i, groupId: groups[0].id } : i)) };
 }
 
-/** The feeds can renumber stops; find the same stop again by route name, direction and stop name. */
+/** item.kind is 'bike' or 'train'; bus stops have none. The feeds can renumber stops; find the same stop again by route name, direction and stop name. */
 export function resolveFavorite(idx, item) {
-  if (idx.stops.has(item.stopId)) return item;
+  if (item.kind || idx.stops.has(item.stopId)) return item;
   for (const r of idx.routes.values()) {
     if (r.name !== item.route || r.city !== item.city) continue;
     const s = stopsOf(idx, r.id, item.dir).find(x => x.name === item.stop);

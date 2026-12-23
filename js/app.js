@@ -1,97 +1,91 @@
 import * as L from './logic.js';
-import { CITIES, loadNetwork, createLive } from './feeds.js';
-import { words, keyNames } from './i18n.js';
+import { CITIES, loadNetwork, loadBikes, createLive } from './feeds.js';
+import { keyNames } from './i18n.js';
 import { store } from './store.js';
 import { createMap } from './map.js';
+import { createTrains } from './trains.js';
+import { $, esc, w, en, pick, setHtml, I, badge, lineColour, note, head, switcher } from './ui.js';
 
-const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const MAIN_STATION = { lat: 25.0478, lon: 121.5171 };
 const RADIUS = 500, MAX_NEARBY = 40, ALERT_MINUTES = [3, 5, 10, 15];
 
 let idx = null, networkFailed = false;
+let bikes = null, bikesFailed = false;
 let here = null, locating = false, noLocation = false; // the person's position: memory only
 let centre = null, map = null, query = '', typing = false;
 let screen = { update() {} };
 
-const w = () => words[store.lang];
-const en = () => store.lang === 'en';
-const pick = (zh, english) => (en() ? english || zh : zh);
-
 const live = createLive({ onChange: onLive, keepRunningHidden: () => store.alerts.length > 0 });
-
-// ---------- icons
-
-const icon = (d, extra = '') => `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" ${extra}>${d}</svg>`;
-const stroke = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
-const I = {
-  star: on => icon('<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.700l5.9-.8z"/>', on ? 'fill="currentColor"' : stroke),
-  bell: on => icon('<path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 1.500h-15z"/><path d="M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>', on ? 'fill="currentColor"' : stroke),
-  back: icon('<path d="M15 5l-7 7 7 7"/>', stroke),
-  near: icon('<path d="M12 21s7-6.2 7-11.500A7 7 0 0 0 5 9.500C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.3"/>', stroke),
-  search: icon('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/>', stroke),
-  refresh: icon('<path d="M20 11a8 8 0 1 0-1.5 6"/><path d="M20 5v6h-6"/>', stroke),
-  erase: icon('<path d="M9 5h11v14H9l-6-7z"/><path d="m12 9.5 5 5m0-5-5 5"/>', stroke),
-  more: icon('<circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/>', 'fill="currentColor"'),
-  bus: '<svg viewBox="0 0 24 30" width="24" height="30" aria-hidden="true"><rect x="2" y="1" width="20" height="26" rx="4" fill="#FFC60A" stroke="#1E2328" stroke-width="1.5"/><rect x="5" y="18" width="14" height="6" rx="1.5" fill="#1E2328"/><path d="M6 5h12" stroke="#1E2328" stroke-width="1.5"/></svg>',
-};
+const trains = createTrains({ live, watch, onChange: onLive, starButton, openSheet, closeSheet: () => $('#sheet').close(), render, here: () => here });
 
 // ---------- shared pieces
 
-const cityOf = r => r.city;
 const routeName = r => pick(r.name, r.nameEn);
 const stopName = s => pick(s.name, s.nameEn);
-const LINE = { 紅: 'red', 藍: 'blue', 綠: 'green', 棕: 'brown', 橘: 'orange' };
-const badge = (zh, english) => {
-  const text = pick(zh, english), size = text.length > 9 ? 'long' : text.length > 4 ? 'mid' : '';
-  return `<span class="badge ${LINE[zh[0]] || ''} ${size}">${esc(text)}</span>`;
-};
 
 function etaHtml(stopId) {
   const s = L.arrivalStatus(live.secondsAt(stopId));
   if (s.kind === 'minutes') return `<span class="eta"><b>${s.minutes}</b> ${w().min}</span>`;
-  if (s.kind === 'unknown') return `<span class="eta quiet">${live.health().waiting ? w().loading : w().unknown}</span>`;
+  if (s.kind === 'unknown') return unknown();
   const urgent = s.kind === 'arriving' || s.kind === 'soon';
   return `<span class="eta ${urgent ? s.kind : 'quiet'}">${w()[s.kind]}</span>`;
 }
+const unknown = () => `<span class="eta quiet">${live.health().waiting ? w().loading : w().unknown}</span>`;
 const eta = stopId => `<span class="when" data-eta="${stopId}">${etaHtml(stopId)}</span>`;
 
+function countsHtml(no) {
+  const c = live.bikesAt(no);
+  if (!c) return unknown();
+  if (!c.open) return `<span class="eta quiet">${w().suspended}</span>`;
+  const count = (n, label) => `<span class="count ${n ? '' : 'none'}"><b>${n}</b>${label}</span>`;
+  return count(c.bikes, w().canRent) + count(c.docks, w().canReturn);
+}
+const counts = no => `<span class="when counts" data-bike="${no}">${countsHtml(no)}</span>`;
+
+/** Ids: bus stops are numbers, "b…" is a YouBike station, "t…" and "h…" are train trips. */
+const idOf = text => (/^\d+$/.test(text) ? +text : text);
 const favOf = id => store.favorites.items.find(i => i.stopId === id);
 const alertOf = id => store.alerts.find(a => a.stopId === id);
-function actions(stopId, name) {
-  const fav = !!favOf(stopId), al = !!alertOf(stopId);
-  return `<button class="act ${fav ? 'on' : ''}" data-do="star" data-id="${stopId}" aria-label="${esc(fav ? w().savedStop(name) : w().saveStop(name))}">${I.star(fav)}</button>` +
-    `<button class="act ${al ? 'on' : ''}" data-do="bell" data-id="${stopId}" aria-label="${esc(al ? w().alertOn(name) : w().alertStop(name))}">${I.bell(al)}</button>`;
+
+function starButton(id, name) {
+  const on = !!favOf(id);
+  return `<button class="act ${on ? 'on' : ''}" data-do="star" data-id="${id}" data-name="${esc(name)}" aria-label="${esc(on ? w().savedStop(name) : w().saveStop(name))}">${I.star(on)}</button>`;
 }
+function bellButton(id, name) {
+  const on = !!alertOf(id);
+  return `<button class="act ${on ? 'on' : ''}" data-do="bell" data-id="${id}" data-name="${esc(name)}" aria-label="${esc(on ? w().alertOn(name) : w().alertStop(name))}">${I.bell(on)}</button>`;
+}
+const actions = (id, name) => starButton(id, name) + bellButton(id, name);
 
 const link = {
   route: (r, dir, stopId) => `#/route/${r}/${dir}${stopId ? '/' + stopId : ''}`,
   stop: g => `#/stop/${encodeURIComponent(g.name)}/${g.lat}/${g.lon}`,
+  bike: b => `#/near/bike/${b.lat}/${b.lon}`,
 };
 
-const note = (title, body = '', button = '') => `<div class="note"><h2>${esc(title)}</h2>${body ? `<p>${esc(body)}</p>` : ''}${button}</div>`;
-
-/** Everything a favorite or alert needs to show itself before the route data has loaded. */
-function snapshot(stopId) {
-  const saved = favOf(stopId) || alertOf(stopId), s = idx?.stops.get(stopId);
+/** Everything a favorite or alert needs to show itself before any list has loaded. */
+function snapshot(id) {
+  const saved = favOf(id) || alertOf(id);
+  if (typeof id === 'string') {
+    if (L.readTrip(id)) return trains.snapshot(id) || saved;
+    const b = bikes?.find(x => x.id === id);
+    return b ? { kind: 'bike', stopId: id, no: b.no, stop: b.name, stopEn: b.nameEn, lat: b.lat, lon: b.lon } : saved;
+  }
+  const s = idx?.stops.get(id);
   if (!s) return saved;
   const r = idx.routes.get(s.route);
   return {
-    stopId, routeId: r.id, city: r.city, dir: s.dir, route: r.name, routeEn: r.nameEn, stop: s.name, stopEn: s.nameEn,
+    stopId: id, routeId: r.id, city: r.city, dir: s.dir, route: r.name, routeEn: r.nameEn, stop: s.name, stopEn: s.nameEn,
     toward: L.toward(idx, r.id, s.dir, 'zh'), towardEn: L.toward(idx, r.id, s.dir, 'en'),
   };
 }
 
-function head({ title, back = false, extra = '' }) {
-  $('#head').innerHTML = `<div class="bar">${back ? `<button class="icon" data-do="back" aria-label="${w().back}">${I.back}</button>` : ''}
-    <h1>${title}</h1>${back ? '' : `<button class="lang" data-do="lang" aria-label="${w().otherLangLabel}">${w().otherLang}</button>`}</div>${extra}`;
+/** Live data for this screen, plus whatever waiting alerts need. */
+function watch({ cities = [], ...rest }) {
+  live.watch({ cities: [...new Set([...cities, ...store.alerts.map(a => a.city)])], ...rest });
 }
 
-function watch(cities, buses = false) {
-  live.watch([...new Set([...cities, ...store.alerts.map(a => a.city)])], buses);
-}
-
-/** Shows progress or failure in place of a screen that needs the route data. */
+/** Shows progress or failure in place of a screen that needs the bus routes. */
 function needsNetwork() {
   if (idx) return false;
   $('#view').innerHTML = networkFailed
@@ -104,10 +98,23 @@ function needsNetwork() {
 
 const groupName = g => g.name ?? w()[g.id];
 
+function favoriteRow(i) {
+  const name = pick(i.stop, i.stopEn);
+  if (i.kind === 'train') {
+    const next = trains.nextTrain(i);
+    return `<li class="row" data-trip="${i.stopId}"><span class="when">${next.when}</span><a class="what" href="${trains.link(i)}">${trains.lineBadge(i)}<span class="text">${next.text}</span></a>
+      ${starButton(i.stopId, w().trip(pick(i.fromName, i.fromNameEn), pick(i.toName, i.toNameEn)))}</li>`;
+  }
+  if (i.kind === 'bike') {
+    return `<li class="row">${counts(i.no)}<a class="what" href="${link.bike(i)}" aria-label="${esc(w().showBike(name))}"><span class="text"><strong>${esc(name)}</strong><span>YouBike</span></span></a>${starButton(i.stopId, name)}</li>`;
+  }
+  return `<li class="row">${eta(i.stopId)}<a class="what" href="${link.route(i.routeId, i.dir, i.stopId)}">${badge(i.route, i.routeEn)}<span class="text"><strong>${esc(name)}</strong><span>${esc(w().to(pick(i.toward, i.towardEn)))}</span></span></a>${bellButton(i.stopId, name)}${starButton(i.stopId, name)}</li>`;
+}
+
 function favoritesScreen() {
   head({ title: w().app });
   const { groups, items } = store.favorites;
-  watch(items.map(i => i.city));
+  watch({ cities: items.filter(i => !i.kind).map(i => i.city), bikes: items.filter(i => i.kind === 'bike').map(i => i.no), tra: items.some(i => i.kind === 'train' && i.line !== 'hsr'), hsr: items.some(i => i.line === 'hsr') });
   if (!items.length) {
     $('#view').innerHTML = note(w().favEmpty, w().favEmptyHow, `<a class="primary" href="#/search">${w().findRoute}</a>`);
     return {};
@@ -115,14 +122,20 @@ function favoritesScreen() {
   $('#view').innerHTML = groups.map(g => {
     const mine = items.filter(i => i.groupId === g.id);
     return `<section><div class="grouphead"><h2>${esc(groupName(g))}</h2><button class="act" data-do="group" data-id="${esc(g.id)}" aria-label="${esc(w().groupOptions(groupName(g)))}">${I.more}</button></div>
-      ${mine.length ? `<ul class="list">${mine.map(i => `<li class="row">${eta(i.stopId)}
-        <a class="what" href="${link.route(i.routeId, i.dir, i.stopId)}">${badge(i.route, i.routeEn)}<span class="text"><strong>${esc(pick(i.stop, i.stopEn))}</strong><span>${esc(w().to(pick(i.toward, i.towardEn)))}</span></span></a>
-        ${actions(i.stopId, pick(i.stop, i.stopEn))}</li>`).join('')}</ul>` : `<p class="hint">${w().groupEmpty}</p>`}</section>`;
+      ${mine.length ? `<ul class="list">${mine.map(favoriteRow).join('')}</ul>` : `<p class="hint">${w().groupEmpty}</p>`}</section>`;
   }).join('');
-  return {};
+  return {
+    update() {
+      for (const row of document.querySelectorAll('[data-trip]')) {
+        const next = trains.nextTrain(favOf(row.dataset.trip));
+        setHtml(row.querySelector('.when'), next.when);
+        setHtml(row.querySelector('.text'), next.text);
+      }
+    },
+  };
 }
 
-// ---------- nearby
+// ---------- nearby: bus stops or YouBike stations
 
 function locate(recentre) {
   if (!navigator.geolocation) { noLocation = true; return; }
@@ -136,32 +149,21 @@ function locate(recentre) {
   }, () => { locating = false; noLocation = !here; screen.moved?.(); }, { enableHighAccuracy: true, timeout: 12e3, maximumAge: 30e3 });
 }
 
-function nearbyScreen() {
-  head({ title: w().near });
-  if (needsNetwork()) return {};
-  watch(CITIES);
+function nearbyScreen([mode, lat, lon]) {
+  const forBikes = mode === 'bike';
+  head({ title: w().near, extra: switcher('mode', [{ id: 'bus', label: w().bus, on: !forBikes }, { id: 'bike', label: w().bike, on: forBikes }]) });
+  if (+lat && +lon) centre = { lat: +lat, lon: +lon };
+  if (!forBikes) { if (needsNetwork()) return {}; watch({ cities: CITIES }); }
   $('#view').innerHTML = `<div class="near"><div class="mapbox"><div id="map"></div><button class="locate" data-do="locate" aria-label="${w().locate}">${I.near}</button></div><div class="nearlist"><div id="nearhead"></div><ul class="list" id="nearrows"></ul></div></div>`;
   if (!here && !noLocation) locate(!centre);
-  let groups = [];
 
-  const soonest = g => g.stopIds.map(id => ({ id, s: live.secondsAt(id) })).sort((a, b) => L.byArrival(a.s, b.s))[0].id;
-  const detail = g => {
-    const id = soonest(g), s = idx.stops.get(id), r = idx.routes.get(s.route);
-    const routes = new Set(g.stopIds.map(x => idx.stops.get(x).route)).size;
-    const next = live.secondsAt(id) >= 0 ? `${routeName(r)} ${w().to(L.toward(idx, r.id, s.dir, store.lang))}` : '';
-    return { id, html: `<strong>${esc(stopName(g))}</strong><span>${esc(next || w().andMore(routes))}</span>` };
-  };
+  const list = forBikes ? bikeList() : busList();
   const moved = () => {
-    const c = centre || MAIN_STATION;
-    groups = L.nearby(idx, c.lat, c.lon, RADIUS).slice(0, MAX_NEARBY);
-    const atMe = here && L.distance(c.lat, c.lon, here.lat, here.lon) < 60;
+    const c = centre || MAIN_STATION, atMe = here && L.distance(c.lat, c.lon, here.lat, here.lon) < 60;
     const problem = locating ? w().locating : noLocation ? w().noLocation : '';
-    $('#nearhead').innerHTML = `<h2>${atMe ? w().nearYou : centre ? w().nearCentre : w().nearMain}</h2>${problem ? `<p class="hint">${problem}</p>` : ''}${groups.length ? '' : `<p class="hint">${w().nearNone}</p>`}`;
-    $('#nearrows').innerHTML = groups.map((g, i) => {
-      const d = detail(g);
-      return `<li class="row" data-i="${i}">${eta(d.id)}<a class="what" href="${link.stop(g)}"><span class="text">${d.html}</span><span class="far">${w().metres(Math.round(g.metres / 10) * 10)}</span></a></li>`;
-    }).join('');
-    map?.setStops(groups.map(g => ({ ...g, label: stopName(g), href: link.stop(g) })));
+    const empty = list.find(c);
+    $('#nearhead').innerHTML = `<h2>${list.titles[atMe ? 0 : centre ? 1 : 2]}</h2>${problem ? `<p class="hint">${problem}</p>` : ''}${empty ? `<p class="hint">${empty}</p>` : ''}`;
+    map?.setStops(list.markers());
   };
   moved();
   createMap($('#map'), centre || MAIN_STATION, c => { centre = c; moved(); }).then(m => {
@@ -171,18 +173,77 @@ function nearbyScreen() {
     if (centre) m.moveTo(centre);
     moved();
   }).catch(() => { const box = $('#map'); if (box) box.innerHTML = `<p class="hint">${w().mapDown}</p>`; });
+  return { moved, update: () => { list.update(); if (list.liveMarkers) map?.setStops(list.markers()); }, leave() { map?.destroy(); map = null; } };
+}
 
+// Each list finds what is near a point (returning a message when there is nothing), and says what goes on the map.
+
+function busList() {
+  let groups = [];
+  const soonest = g => g.stopIds.map(id => ({ id, s: live.secondsAt(id) })).sort((a, b) => L.byArrival(a.s, b.s))[0].id;
+  const detail = g => {
+    const id = soonest(g), s = idx.stops.get(id), r = idx.routes.get(s.route);
+    const routes = new Set(g.stopIds.map(x => idx.stops.get(x).route)).size;
+    const next = live.secondsAt(id) >= 0 ? `${routeName(r)} ${w().to(L.toward(idx, r.id, s.dir, store.lang))}` : '';
+    return { id, html: `<strong>${esc(stopName(g))}</strong><span>${esc(next || w().andMore(routes))}</span>` };
+  };
   return {
-    moved,
+    titles: [w().nearYou, w().nearCentre, w().nearMain],
+    find(c) {
+      groups = L.nearby(idx, c.lat, c.lon, RADIUS).slice(0, MAX_NEARBY);
+      $('#nearrows').innerHTML = groups.map((g, i) => {
+        const d = detail(g);
+        return `<li class="row" data-i="${i}">${eta(d.id)}<a class="what" href="${link.stop(g)}"><span class="text">${d.html}</span><span class="far">${w().metres(Math.round(g.metres / 10) * 10)}</span></a></li>`;
+      }).join('');
+      return groups.length ? '' : w().nearNone;
+    },
+    markers: () => groups.map(g => ({ lat: g.lat, lon: g.lon, label: stopName(g), pick: () => { location.hash = link.stop(g); } })),
     update() {
       for (const row of document.querySelectorAll('#nearrows .row')) {
         const d = detail(groups[row.dataset.i]);
         row.querySelector('.when').dataset.eta = d.id;
-        row.querySelector('.text').innerHTML = d.html;
+        setHtml(row.querySelector('.text'), d.html);
       }
     },
-    leave() { map?.destroy(); map = null; },
   };
+}
+
+function bikeList() {
+  let near = [];
+  const electric = no => { const n = live.bikesAt(no)?.electric; return n ? w().electric(n) : ''; };
+  const choose = id => {
+    document.querySelectorAll('#nearrows .target').forEach(r => r.classList.remove('target'));
+    const row = document.querySelector(`#nearrows [data-row="${id}"]`);
+    row?.classList.add('target'); row?.scrollIntoView({ block: 'center' });
+  };
+  return {
+    titles: [w().bikesNearYou, w().bikesNearCentre, w().bikesNearMain],
+    liveMarkers: true,
+    find(c) {
+      if (!bikes) {
+        watch({});
+        if (!bikesFailed) fetchBikes();
+        return bikesFailed ? `${w().bikesDown} <button class="textbtn" data-do="retrybikes">${w().retry}</button>` : w().loadingBikes;
+      }
+      near = L.nearest(bikes, c.lat, c.lon, RADIUS).slice(0, MAX_NEARBY);
+      watch({ bikes: near.map(b => b.no) });
+      $('#nearrows').innerHTML = near.map(b => `<li class="row" data-row="${b.id}">${counts(b.no)}<span class="what"><span class="text"><strong>${esc(stopName(b))}</strong><span>${esc(w().bikeAt(Math.round(b.metres / 10) * 10, pick(b.address, b.addressEn)))}</span><span data-electric="${b.no}">${electric(b.no)}</span></span></span>${starButton(b.id, stopName(b))}</li>`).join('');
+      return near.length ? '' : w().noBikes;
+    },
+    markers: () => near.map(b => {
+      const c = live.bikesAt(b.no);
+      return { lat: b.lat, lon: b.lon, label: stopName(b), text: c ? (c.open ? c.bikes : '–') : '', empty: !!c && !(c.open && c.bikes), pick: () => choose(b.id) };
+    }),
+    update() { document.querySelectorAll('[data-electric]').forEach(el => { el.textContent = electric(el.dataset.electric); }); },
+  };
+}
+
+let fetchingBikes = false;
+function fetchBikes() {
+  if (fetchingBikes) return;
+  fetchingBikes = true;
+  loadBikes(list => { const first = !bikes; bikes = list; if (first) screen.moved?.(); })
+    .catch(() => { bikesFailed = true; screen.moved?.(); }).finally(() => { fetchingBikes = false; });
 }
 
 // ---------- one stop, every bus
@@ -192,7 +253,7 @@ function stopScreen([name, lat, lon]) {
   const group = L.nearby(idx, +lat, +lon, 300).find(g => g.name === name);
   head({ title: esc(group ? stopName(group) : name), back: true });
   const stops = group ? group.stopIds.map(id => idx.stops.get(id)) : [];
-  watch(stops.map(s => cityOf(idx.routes.get(s.route))));
+  watch({ cities: stops.map(s => idx.routes.get(s.route).city) });
   $('#view').innerHTML = `<ul class="list" id="arrivals">${stops.map(s => {
     const r = idx.routes.get(s.route);
     return `<li class="row" data-stop="${s.id}">${eta(s.id)}<a class="what" href="${link.route(r.id, s.dir, s.id)}">${badge(r.name, r.nameEn)}<span class="text"><span>${esc(w().to(L.toward(idx, r.id, s.dir, store.lang)))}</span></span></a>${actions(s.id, stopName(s))}</li>`;
@@ -214,13 +275,13 @@ const PAD = [['紅', '藍', '1', '2', '3'], ['綠', '棕', '4', '5', '6'], ['橘
 function searchScreen() {
   head({ title: w().search });
   if (needsNetwork()) return {};
-  watch([]);
+  watch({});
   const routes = [...idx.routes.values()];
   $('#view').innerHTML = `<div class="search"><div id="results"></div><div class="dock">
     <div class="field"><input id="q" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" inputmode="${typing ? 'text' : 'none'}" placeholder="${w().searchHint}" aria-label="${w().searchHint}" value="${esc(query)}"><button class="textbtn" data-do="clear">${w().clear}</button></div>
     <div class="pad">${PAD.flat().map(k => k === 'abc' ? `<button class="key word" data-do="abc">${typing ? w().keypad : w().keyboard}</button>`
       : k === 'del' ? `<button class="key" data-do="del" aria-label="${w().erase}">${I.erase}</button>`
-      : `<button class="key ${PREFIX.includes(k) ? 'word' : ''} ${LINE[k] || ''}" data-do="key" data-key="${k}">${en() ? keyNames[k] || k : k}</button>`).join('')}</div></div></div>`;
+      : `<button class="key ${PREFIX.includes(k) ? 'word' : ''} ${lineColour(k)}" data-do="key" data-key="${k}">${en() ? keyNames[k] || k : k}</button>`).join('')}</div></div></div>`;
   const input = $('#q');
   const show = () => {
     query = input.value;
@@ -257,9 +318,9 @@ function routeScreen([routeId, dirText, stopText]) {
   const [first, last] = r.hours[dir] || [];
   head({
     title: esc(routeName(r)), back: true,
-    extra: `<div class="dirs">${dirs.map(d => `<button data-do="dir" data-id="${d}" aria-pressed="${d === dir}">${esc(w().to(L.toward(idx, routeId, d, store.lang)))}</button>`).join('')}</div>`,
+    extra: switcher('dir', dirs.map(d => ({ id: d, label: w().to(L.toward(idx, routeId, d, store.lang)), on: d === dir }))),
   });
-  watch([r.city], true);
+  watch({ cities: [r.city], buses: true });
 
   const close = here && stops.map(s => ({ s, m: L.distance(here.lat, here.lon, s.lat, s.lon) })).sort((a, b) => a.m - b.m)[0];
   const nearestId = close && close.m < 1000 ? close.s.id : null, targetId = +stopText || nearestId;
@@ -294,7 +355,12 @@ function openSheet(title, body) {
   sheet.innerHTML = `<h2>${esc(title)}</h2>${body}<button class="textbtn" data-do="closesheet">${w().close}</button>`;
   if (!sheet.open) sheet.showModal();
 }
-const about = i => `<p class="about">${badge(i.route, i.routeEn)} <span>${esc(w().to(pick(i.toward, i.towardEn)))}<br>${esc(pick(i.stop, i.stopEn))}</span></p>`;
+function about(i) {
+  const [mark, lines] = i.kind === 'train' ? [trains.lineBadge(i), [w().trip(pick(i.fromName, i.fromNameEn), pick(i.toName, i.toNameEn))]]
+    : i.kind === 'bike' ? [badge('YouBike'), [pick(i.stop, i.stopEn)]]
+    : [badge(i.route, i.routeEn), [w().to(pick(i.toward, i.towardEn)), pick(i.stop, i.stopEn)]];
+  return `<p class="about">${mark} <span>${lines.map(esc).join('<br>')}</span></p>`;
+}
 const addField = (doWhat, id, value, label) => `<form class="inline" data-form="${doWhat}" data-id="${esc(id)}"><input name="name" maxlength="20" required value="${esc(value)}" placeholder="${w().newGroup}" aria-label="${w().newGroup}"><button class="secondary">${label}</button></form>`;
 
 function starSheet(stopId) {
@@ -320,15 +386,11 @@ function toast(text) {
 }
 
 function saveFavorites(f, message) { store.save('favorites', f); sheet.close(); refreshActions(); if (message) toast(message); }
+/** Redraws every star and bell on the page after one of them changed. */
 function refreshActions() {
   if (location.hash === '' || location.hash.startsWith('#/fav')) return render();
-  document.querySelectorAll('.row').forEach(row => {
-    const star = row.querySelector('[data-do=star]');
-    if (!star) return;
-    const id = +star.dataset.id, name = stopName(idx.stops.get(id));
-    row.querySelectorAll('.act').forEach(b => b.remove());
-    row.insertAdjacentHTML('beforeend', actions(id, name));
-  });
+  document.querySelectorAll('#view [data-do=star]').forEach(b => { b.outerHTML = starButton(idOf(b.dataset.id), b.dataset.name); });
+  document.querySelectorAll('#view [data-do=bell]').forEach(b => { b.outerHTML = bellButton(idOf(b.dataset.id), b.dataset.name); });
 }
 
 // ---------- alerts
@@ -386,10 +448,8 @@ function showHealth() {
 }
 function onLive() {
   screen.update?.();
-  document.querySelectorAll('[data-eta]').forEach(el => {
-    const html = etaHtml(+el.dataset.eta);
-    if (el.innerHTML !== html) el.innerHTML = html;
-  });
+  document.querySelectorAll('[data-eta]').forEach(el => setHtml(el, etaHtml(+el.dataset.eta)));
+  document.querySelectorAll('[data-bike]').forEach(el => setHtml(el, countsHtml(el.dataset.bike)));
   showHealth();
   checkAlerts();
 }
@@ -398,7 +458,7 @@ setInterval(onLive, 15e3); // so minutes disappear once the data goes stale, eve
 
 // ---------- navigation
 
-const screens = { fav: favoritesScreen, near: nearbyScreen, search: searchScreen, route: routeScreen, stop: stopScreen };
+const screens = { fav: favoritesScreen, near: nearbyScreen, search: searchScreen, train: trains.trainScreen, route: routeScreen, stop: stopScreen, run: trains.runScreen };
 let depth = 0, tab = 'fav'; // depth: how many screens back is still this app
 
 function render() {
@@ -406,10 +466,13 @@ function render() {
   screen = {};
   const [name, ...args] = location.hash.slice(2).split('/').map(decodeURIComponent);
   const at = screens[name] ? name : 'fav';
-  if (['fav', 'near', 'search'].includes(at)) tab = at;
+  const before = tab;
+  if (['fav', 'near', 'search', 'train'].includes(at)) tab = at;
+  else if (at === 'run') tab = 'train';
+  if (before === 'train' && tab !== 'train') trains.leave();
   document.documentElement.lang = en() ? 'en' : 'zh-Hant';
   document.body.dataset.screen = at;
-  $('#tabs').innerHTML = [['fav', I.star(tab === 'fav')], ['near', I.near], ['search', I.search]]
+  $('#tabs').innerHTML = [['fav', I.star(tab === 'fav')], ['near', I.near], ['search', I.search], ['train', I.train]]
     .map(([t, i]) => `<a href="#/${t}" ${t === tab ? 'aria-current="page"' : ''}>${i}<span>${w()[t]}</span></a>`).join('');
   $('#view').scrollTop = 0;
   screen = screens[at](args) || {};
@@ -427,17 +490,20 @@ const act = {
   back() { if (depth > 0) history.back(); else location.hash = `#/${tab}`; },
   lang() { store.save('lang', en() ? 'zh' : 'en'); render(); },
   dir(d) { history.replaceState({ depth }, '', link.route(location.hash.split('/')[2], d.id)); render(); },
+  mode(d) { history.replaceState({ depth }, '', d.id === 'bike' ? '#/near/bike' : '#/near'); render(); },
+  retrybikes() { bikesFailed = false; screen.moved?.(); },
+  ...trains.act,
   refresh: () => live.refresh(),
   reload: () => start(),
   locate: () => locate(true),
   key: d => screen.key(d.key), del: () => screen.del(), clear: () => screen.clear(), abc: () => screen.abc(),
-  star: d => starSheet(+d.id), bell: d => bellSheet(+d.id), group: d => groupSheet(d.id),
+  star: d => starSheet(idOf(d.id)), bell: d => bellSheet(+d.id), group: d => groupSheet(d.id),
   closesheet: () => sheet.close(),
   savein(d) {
     const g = store.favorites.groups.find(x => x.id === d.group);
-    saveFavorites(L.putFavorite(store.favorites, snapshot(+d.id), d.group), w().saved(groupName(g)));
+    saveFavorites(L.putFavorite(store.favorites, snapshot(idOf(d.id)), d.group), w().saved(groupName(g)));
   },
-  unsave: d => saveFavorites(L.removeFavorite(store.favorites, +d.id), w().removed),
+  unsave: d => saveFavorites(L.removeFavorite(store.favorites, idOf(d.id)), w().removed),
   delgroup: d => saveFavorites(L.deleteGroup(store.favorites, d.id)),
   setalert(d) {
     const id = +d.id, minutes = +d.min;
@@ -461,7 +527,7 @@ document.addEventListener('submit', e => {
   if (!name.trim()) return;
   if (form === 'rename') return saveFavorites(L.renameGroup(store.favorites, id, name));
   const groupId = `g${Date.now()}`;
-  saveFavorites(L.putFavorite(L.addGroup(store.favorites, name, groupId), snapshot(+id), groupId), w().saved(name.trim()));
+  saveFavorites(L.putFavorite(L.addGroup(store.favorites, name, groupId), snapshot(idOf(id)), groupId), w().saved(name.trim()));
 });
 
 async function start() {

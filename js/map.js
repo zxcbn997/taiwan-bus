@@ -33,8 +33,10 @@ export async function createMap(box, start, onMoved) {
     setStops(list) {
       stops.clearLayers();
       for (const s of list) {
-        L.circleMarker([s.lat, s.lon], { radius: 9, color: '#1E2328', weight: 2, fillColor: '#FFC60A', fillOpacity: 1 })
-          .bindTooltip(s.label, { direction: 'top', offset: [0, -8] }).on('click', () => { location.hash = s.href; }).addTo(stops);
+        const mark = s.text === undefined
+          ? L.circleMarker([s.lat, s.lon], { radius: 9, color: '#1E2328', weight: 2, fillColor: '#FFC60A', fillOpacity: 1 })
+          : L.marker([s.lat, s.lon], { icon: L.divIcon({ className: `pin ${s.empty ? 'empty' : ''}`, html: `<b>${s.text}</b>`, iconSize: [32, 32] }), alt: s.label });
+        mark.bindTooltip(s.label, { direction: 'top', offset: [0, s.text === undefined ? -8 : -16] }).on('click', s.pick).addTo(stops);
       }
     },
     setHere(p) {
